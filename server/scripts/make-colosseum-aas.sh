@@ -8,7 +8,9 @@
 # none of step 2 below applies -- no throwaway server, no rcon, no waiting: one
 # bspc run per map, seconds each, and a map that already has one is skipped.
 # Gladiator's meshes in <gamedir>/maps/ are another format, and neither botlib
-# reads the other's.
+# reads the other's.  Name ROTATION ENTRIES to do a subset, never the map an
+# entry resolves to: an entry's .bsp.override can replace the map's entities,
+# and the mesh is made with those (override_ents below).
 #
 # Build the botlib's AAS navigation meshes for a Colosseum test server's map
 # rotation.  `botfill 1` is set permanently in both test-server.cfg files, but
@@ -240,6 +242,32 @@ sys.exit('not found in any pak: ' + want)
 PY
 }
 
+# The entities the SERVER spawns the map with, where the entry's .bsp.override
+# replaces them -> $WORK/<mesh>.ent.  The .bsp's own are then NOT what is in the
+# game: a teleporter, a push trigger, a lift or a hurt trigger can be somewhere
+# else or not be there at all, and a mesh made from the .bsp alone sends the
+# bots to it.  q3bspc reads <map>.ent beside its output, and the Quake III
+# botlib maps/<map>.ent beside the mesh, so the two are installed together.
+# No file for an entry without an override, or whose override has no entities.
+#
+# The header is resolve_bsp's: int32 bits, char[64] name if bits & 1, int32
+# checksum if bits & 2, int32 length and the entity string if bits & 4.
+override_ents() {
+    local ov="$GAMEDIR/maps/$1.bsp.override"
+    rm -f "$WORK/$2.ent"
+    [ -f "$ov" ] || return 0
+    python3 - "$ov" "$WORK/$2.ent" <<'PY'
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+bits, = struct.unpack_from('<i', d, 0)
+at = 4 + (64 if bits & 1 else 0) + (4 if bits & 2 else 0)
+if bits & 4:
+    n, = struct.unpack_from('<i', d, at)
+    with open(sys.argv[2], 'wb') as f:
+        f.write(d[at + 4:at + 4 + n].split(b'\0')[0])
+PY
+}
+
 # bspc, out of the image, against the scratch directory only.
 run_bspc() {
     local name="$1" extra="${2:-}"
@@ -280,8 +308,12 @@ PY
 # ---------------------------------------------------------------- --q3
 #
 # The Quake III botlib's meshes: the rotation, each map's .bsp out of the paks
-# by the same helper, and the image's q3bspc over it.  Its own state directory,
-# because a map with a Gladiator mesh is not a map with a Quake III one.
+# by the same helper, the entities its override gives it, and the image's
+# q3bspc over the two.  Its own state directory, because a map with a Gladiator
+# mesh is not a map with a Quake III one.
+#
+# ONE MESH PER .bsp, so of two entries that play the same .bsp with different
+# entities the FIRST one's are used, for both.  The second says so.
 if [ "$Q3" = 1 ]; then
     Q3MAPS="$GAMEDIR/q3bot/maps"
     STATE="$GAMEDIR/.aas-state-q3"
@@ -294,27 +326,41 @@ if [ "$Q3" = 1 ]; then
     log "$WHICH: ${#MAPS[@]} map(s) in rotation, Quake III meshes"
     built=0; skipped=0; failed=()
     for name in "${MAPS[@]}"; do
+        # The .bsp and the mesh are both the map's the engine ends up on
+        # (resolve_bsp), as Gladiator's mesh is; the entities are the entry's.
         mesh="$(resolve_bsp "$name")"
+        override_ents "$name" "$mesh" || { failed+=("$name(override)"); continue; }
         if [ -f "$Q3MAPS/$mesh.aas" ]; then
-            skipped=$((skipped + 1)); info "$name: already has one, skipping"; continue
+            skipped=$((skipped + 1))
+            if [ -f "$WORK/$mesh.ent" ] && ! cmp -s "$WORK/$mesh.ent" "$Q3MAPS/$mesh.ent"; then
+                info "$name: already has one, but not made with this entry's entities"
+            else
+                info "$name: already has one, skipping"
+            fi
+            rm -f "$WORK/$mesh.ent"; continue
         fi
-        if ! out="$(extract_bsp "$name" 2>&1)"; then
-            info "$name: cannot extract the .bsp: $out"; failed+=("$name(no-bsp)"); continue
+        if ! out="$(extract_bsp "$mesh" 2>&1)"; then
+            info "$name: cannot extract the .bsp: $out"; failed+=("$name(no-bsp)")
+            rm -f "$WORK/$mesh.ent"; continue
         fi
-        # The .bsp is extracted under the map's own name; the mesh is named for
-        # the map the engine ends up on (resolve_bsp), as Gladiator's are.
         bout="$(docker run --rm -v "$WORK:/work" -w /work \
                     --entrypoint /opt/colosseum/q3bspc "$IMAGE" \
-                    -bsp2aas "/work/$name.bsp" -output /work/ 2>&1 || true)"
-        if [ ! -f "$WORK/$name.aas" ]; then
+                    -bsp2aas "/work/$mesh.bsp" -output /work/ 2>&1 || true)"
+        if [ ! -f "$WORK/$mesh.aas" ]; then
             info "$name: bspc produced no .aas:"; printf '%s\n' "$bout" | tail -6 | sed 's/^/      /'
-            failed+=("$name(bspc)"); rm -f "$WORK/$name.bsp"; continue
+            failed+=("$name(bspc)"); rm -f "$WORK/$mesh.bsp" "$WORK/$mesh.ent"; continue
         fi
-        install -m 644 "$WORK/$name.aas" "$Q3MAPS/$mesh.aas"
+        # The entities first: a mesh whose entity file is missing plays wrong.
+        if [ -f "$WORK/$mesh.ent" ]; then
+            install -m 644 "$WORK/$mesh.ent" "$Q3MAPS/$mesh.ent"
+        else
+            rm -f "$Q3MAPS/$mesh.ent"
+        fi
+        install -m 644 "$WORK/$mesh.aas" "$Q3MAPS/$mesh.aas"
         touch "$STATE/$name.done"
         built=$((built + 1))
         info "$name: $(stat -c%s "$Q3MAPS/$mesh.aas") bytes"
-        rm -f "$WORK/$name.bsp" "$WORK/$name.aas" "$WORK/bspc.log"
+        rm -f "$WORK/$mesh.bsp" "$WORK/$mesh.aas" "$WORK/$mesh.ent" "$WORK/bspc.log"
     done
     rmdir "$WORK" 2>/dev/null || true
     echo

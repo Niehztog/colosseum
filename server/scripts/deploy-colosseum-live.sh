@@ -31,7 +31,8 @@
 #
 # AND THE QUAKE III BOTLIB'S, beside them (colosseum SPECS.md R-BOT-31):
 # `q3bot.so`, and its data directory `q3bot/` -- its botfiles, its bot list and
-# whatever meshes `make-colosseum-aas.sh --q3` made for it.  Installed always,
+# whatever meshes `make-colosseum-aas.sh --q3` made for it, each with the
+# entities it was made with (`<map>.ent`) where there are any.  Installed always,
 # and inert until the server's config offers it with `set botlibs ...`, which
 # is the deployment's choice and goes in CFG_EXTRA.
 #
@@ -240,13 +241,24 @@ info "every mesh carries a reachability lump"
 # BSP checksum before the lumps, and everything after the version XORed with
 # `i * 119` (be_aas_file.c AAS_DData), which is undone first -- and its bspc
 # writes the reachability lump itself, so the same test reads it there.
+#
+# <map>.ent beside a mesh is the entities it was made with, where they are not
+# the .bsp's own, and the botlib reads it too.  So it goes in with its mesh, and
+# one left over from an earlier mesh goes out: with it the botlib would send the
+# bots to things that are not there.
 mkdir -p "$DIR/q3bot/maps"
-n=0
+n=0; e=0
 for m in "$SRC/q3bot/maps"/*.aas; do
     [ -e "$m" ] || continue
-    ainstall 644 "$m" "$DIR/q3bot/maps/$(basename "$m")"; n=$((n+1))
+    t="$DIR/q3bot/maps/$(basename "$m")"
+    if [ -f "${m%.aas}.ent" ]; then
+        ainstall 644 "${m%.aas}.ent" "${t%.aas}.ent"; e=$((e+1))
+    else
+        rm -f "${t%.aas}.ent"
+    fi
+    ainstall 644 "$m" "$t"; n=$((n+1))
 done
-info "installed $n Quake III navigation mesh(es)"
+info "installed $n Quake III navigation mesh(es), $e with entities of their own"
 python3 - "$DIR/q3bot/maps" <<'PY'
 import struct, sys, os, glob
 bad = []

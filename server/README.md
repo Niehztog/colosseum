@@ -260,7 +260,8 @@ Four things bite here, all of them learned the hard way:
   `<basedir>/<gamedir>/`, not baseq2 and not the engine's loaded entity string.
   So every rotation map's `.bsp` must be in the *gamedir's* `maps/`, and
   `.bsp.override` files play no part: drive maps by their resolved name and
-  name the mesh for that.
+  name the mesh for that. (The Quake III botlib does get an override's
+  entities, below.)
 
 **The Quake III botlib's meshes are one step**, and none of the above applies to
 them. Its `bspc` — `q3bspc` in the image, built from the same submodule as the
@@ -269,6 +270,21 @@ map, so `make-colosseum-aas.sh --q3 <arena|xatrix>` is a loop over that bspc
 and nothing else: no throwaway server, no rcon, no waiting, and a map that
 already has one is skipped. They are its own format, in `<gamedir>/q3bot/maps/`;
 neither botlib reads the other's.
+
+**They are made with the entities the server really spawns.** Where a rotation
+entry's `.bsp.override` replaces the map's entities, the script writes them out
+as `<map>.ent` and `q3bspc` uses them instead of the `.bsp`'s own. The file is
+installed beside the mesh, because the botlib reads it too, for its items and
+goals. An override moves, adds and removes teleporters, push triggers, lifts and
+hurt triggers, and a mesh made without it sends the bots to where they are not.
+Three things follow:
+
+- **Give the script rotation entries, not the map an entry resolves to**, or it
+  finds no override.
+- **After editing an override, delete the map's `.aas` and run the script
+  again.** A run that finds a mesh made with other entities says so.
+- **There is one mesh per `.bsp`**, so where two entries play the same one with
+  different entities, both get the first one's.
 
 The mesh rig — `setup-colosseum-serverdata.sh` and the two step-2 scripts — is
 built around two gamedirs called `arena` and `xatrix`, which is the shape it
